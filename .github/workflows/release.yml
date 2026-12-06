@@ -3,6 +3,12 @@ name: Release
 on:
   push:
     tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Version tag for a new draft (for example v1.3.1)
+        type: string
+        required: true
 
 permissions:
   contents: write
@@ -10,11 +16,26 @@ permissions:
 jobs:
   build-and-release:
     runs-on: windows-latest
+    env:
+      RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
 
     steps:
       - uses: actions/checkout@v4
         with:
           submodules: recursive
+
+      - name: Validate release version
+        if: github.event_name == 'workflow_dispatch'
+        shell: pwsh
+        run: |
+          if ($env:RELEASE_TAG -cnotmatch '^v[0-9]+\.[0-9]+\.[0-9]+$') {
+            throw 'The draft tag must have the form vMAJOR.MINOR.PATCH'
+          }
+          $version = $env:RELEASE_TAG.Substring(1)
+          $needle = "project(Ext4Windows VERSION $version LANGUAGES"
+          if (!(Select-String -Path CMakeLists.txt -Pattern $needle -SimpleMatch -Quiet)) {
+            throw 'Draft tag does not match the application version'
+          }
 
       - name: Setup MSVC
         uses: ilammy/msvc-dev-cmd@v1
@@ -31,6 +52,10 @@ jobs:
       - name: Build
         run: cmake --build build --config Release
 
+      - name: Run unit tests
+        working-directory: build/tests
+        run: ctest --output-on-failure --no-tests=error
+
       - name: Prepare release artifacts
         shell: pwsh
         run: |
@@ -44,7 +69,7 @@ jobs:
           Copy-Item docs/modern-ext4-r8-fix-record.md release/
 
       - name: Create portable zip
-        run: Compress-Archive -Path release/* -DestinationPath Ext4Windows-${{ github.ref_name }}-portable.zip
+        run: Compress-Archive -Path release/* -DestinationPath "Ext4Windows-$env:RELEASE_TAG-portable.zip"
         shell: pwsh
 
       - name: Build installer
@@ -57,7 +82,7 @@ jobs:
         shell: pwsh
         run: |
           $files = @(
-            "Ext4Windows-${{ github.ref_name }}-portable.zip",
+            "Ext4Windows-$env:RELEASE_TAG-portable.zip",
             "release/ext4windows.exe"
           ) + (Get-ChildItem installer/Output/*.exe | ForEach-Object FullName)
 
@@ -71,8 +96,13 @@ jobs:
       - name: Upload release
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ env.RELEASE_TAG }}
+          name: Ext4Windows ${{ env.RELEASE_TAG }}
+          target_commitish: ${{ github.sha }}
+          draft: ${{ github.event_name == 'workflow_dispatch' }}
+          fail_on_unmatched_files: true
           files: |
-            Ext4Windows-${{ github.ref_name }}-portable.zip
+            Ext4Windows-${{ env.RELEASE_TAG }}-portable.zip
             release/ext4windows.exe
             installer/Output/*.exe
             SHA256SUMS.txt
