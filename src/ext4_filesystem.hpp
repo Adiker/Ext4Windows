@@ -41,6 +41,9 @@ constexpr NTSTATUS EXT4W_STATUS_ORPHAN_RECOVERY_REQUIRED =
 constexpr NTSTATUS EXT4W_STATUS_UNSUPPORTED_RW_FEATURE =
     static_cast<NTSTATUS>(0xC0E40002u);
 
+constexpr NTSTATUS EXT4W_STATUS_4KN_READ_ONLY =
+    static_cast<NTSTATUS>(0xC0E40003u);
+
 // Context stored per open file/directory handle.
 struct Ext4FileContext {
     std::wstring path;

@@ -17,6 +17,7 @@
 #include "blockdev_file.hpp"
 
 #include <cstdio>
+#include <cstddef>
 #include <cstdlib>
 #include <cstring>
 
@@ -28,6 +29,7 @@ static constexpr uint32_t BLOCK_SIZE = 512;
 
 struct file_blockdev_data {
     FILE* file;
+    bool read_only;
     char path[512];
     uint8_t block_buf[BLOCK_SIZE];
     ext4_blockdev_iface iface;
@@ -38,13 +40,9 @@ static int file_open(struct ext4_blockdev* bdev)
 {
     auto* data = static_cast<file_blockdev_data*>(bdev->bdif->p_user);
 
-    data->file = fopen(data->path, "r+b");
-    if (!data->file) {
-        // Try read-only
-        data->file = fopen(data->path, "rb");
-        if (!data->file)
-            return EIO;
-    }
+    data->file = fopen(data->path, data->read_only ? "rb" : "r+b");
+    if (!data->file)
+        return EIO;
 
     // Get file size (use 64-bit seek/tell for files >2GB)
     _fseeki64(data->file, 0, SEEK_END);
@@ -66,7 +64,9 @@ static int file_bread(struct ext4_blockdev* bdev, void* buf, uint64_t blk_id,
 {
     auto* data = static_cast<file_blockdev_data*>(bdev->bdif->p_user);
 
-    if (_fseeki64(data->file, static_cast<int64_t>(blk_id) * BLOCK_SIZE, SEEK_SET) != 0)
+    if (!data->file || !blk_cnt || blk_id >= bdev->bdif->ph_bcnt ||
+        blk_cnt > bdev->bdif->ph_bcnt - blk_id || uint64_t(blk_cnt) * BLOCK_SIZE > SIZE_MAX ||
+        _fseeki64(data->file, static_cast<int64_t>(blk_id) * BLOCK_SIZE, SEEK_SET) != 0)
         return EIO;
 
     size_t bytes = static_cast<size_t>(blk_cnt) * BLOCK_SIZE;
@@ -81,15 +81,18 @@ static int file_bwrite(struct ext4_blockdev* bdev, const void* buf,
 {
     auto* data = static_cast<file_blockdev_data*>(bdev->bdif->p_user);
 
-    if (_fseeki64(data->file, static_cast<int64_t>(blk_id) * BLOCK_SIZE, SEEK_SET) != 0)
+    if (data->read_only)
+        return EROFS;
+    if (!data->file || !blk_cnt || blk_id >= bdev->bdif->ph_bcnt ||
+        blk_cnt > bdev->bdif->ph_bcnt - blk_id || uint64_t(blk_cnt) * BLOCK_SIZE > SIZE_MAX ||
+        _fseeki64(data->file, static_cast<int64_t>(blk_id) * BLOCK_SIZE, SEEK_SET) != 0)
         return EIO;
 
     size_t bytes = static_cast<size_t>(blk_cnt) * BLOCK_SIZE;
     if (fwrite(buf, 1, bytes, data->file) != bytes)
         return EIO;
 
-    fflush(data->file);
-    return EOK;
+    return fflush(data->file) == 0 ? EOK : EIO;
 }
 
 static int file_close(struct ext4_blockdev* bdev)
@@ -103,13 +106,14 @@ static int file_close(struct ext4_blockdev* bdev)
     return EOK;
 }
 
-struct ext4_blockdev* create_file_blockdev(const char* path)
+struct ext4_blockdev* create_file_blockdev(const char* path, bool read_only)
 {
     auto* data = new file_blockdev_data{};
 
     strncpy(data->path, path, sizeof(data->path) - 1);
     data->path[sizeof(data->path) - 1] = '\0';
     data->file = nullptr;
+    data->read_only = read_only;
 
     // Set up the interface
     std::memset(&data->iface, 0, sizeof(data->iface));

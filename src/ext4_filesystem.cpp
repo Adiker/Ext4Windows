@@ -237,7 +237,7 @@ NTSTATUS Ext4FileSystem::Mount(struct ext4_blockdev* bdev, const wchar_t* mount_
             dbg("Mount: read-only probe mount failed rc=%d", rc);
             ext4_device_unregister(device_name_.c_str());
             bdev_ = nullptr;
-            return STATUS_UNSUCCESSFUL;
+            return rc == EROFS ? EXT4W_STATUS_4KN_READ_ONLY : STATUS_UNSUCCESSFUL;
         }
 
         struct ext4_sblock* sb = nullptr;
@@ -327,20 +327,12 @@ NTSTATUS Ext4FileSystem::Mount(struct ext4_blockdev* bdev, const wchar_t* mount_
     }
     dbg("Mount: ext4_mount OK");
 
-    // Journal recovery: replay any pending transactions from a previous
-    // unclean shutdown (e.g. power loss, crash). This is safe to call even
-    // if the filesystem has no journal — lwext4 simply returns EOK.
-    rc = ext4_recover(mount_point_.c_str());
-    if (rc != EOK && rc != ENOTSUP) {
-        dbg("Mount: ext4_recover failed rc=%d (non-fatal)", rc);
-    } else {
-        dbg("Mount: ext4_recover OK");
-    }
-
-    // Start journaling: wraps all future write operations in transactions
-    // so they can be rolled back if the system crashes mid-write.
-    // Transparent — does nothing if the filesystem has no journal feature.
+    // Recovery can write filesystem metadata. Never replay a journal on RO.
     if (!read_only) {
+        rc = ext4_recover(mount_point_.c_str());
+        if (rc != EOK && rc != ENOTSUP)
+            dbg("Mount: ext4_recover failed rc=%d (non-fatal)", rc);
+
         rc = ext4_journal_start(mount_point_.c_str());
         if (rc != EOK) {
             dbg("Mount: ext4_journal_start failed rc=%d (non-fatal)", rc);
@@ -440,9 +432,8 @@ void Ext4FileSystem::Unmount()
         if (!read_only_) {
             int rc = ext4_journal_stop(mount_point_.c_str());
             dbg("Unmount: ext4_journal_stop rc=%d", rc);
+            ext4_cache_flush(mount_point_.c_str());
         }
-
-        ext4_cache_flush(mount_point_.c_str());
         ext4_umount(mount_point_.c_str());
         ext4_device_unregister(device_name_.c_str());
         bdev_ = nullptr;
@@ -769,6 +760,8 @@ NTSTATUS NTAPI Ext4FileSystem::OnCreate(FSP_FILE_SYSTEM* FileSystem,
     PVOID* PFileContext, FSP_FSCTL_FILE_INFO* FileInfo)
 {
     auto* self = GetSelf(FileSystem);
+    if (self->read_only_)
+        return STATUS_MEDIA_WRITE_PROTECTED;
     std::lock_guard<std::mutex> lock(Ext4FileSystem::global_ext4_mutex());
 
     // NOTE: We intentionally do NOT free deferred_delete_ contexts here.
@@ -835,6 +828,8 @@ NTSTATUS NTAPI Ext4FileSystem::OnOverwrite(FSP_FILE_SYSTEM* FileSystem,
 {
     // Overwrite: truncate existing file to 0 bytes and reopen for writing.
     auto* self = GetSelf(FileSystem);
+    if (self->read_only_)
+        return STATUS_MEDIA_WRITE_PROTECTED;
     std::lock_guard<std::mutex> lock(Ext4FileSystem::global_ext4_mutex());
     auto* ctx = static_cast<Ext4FileContext*>(FileContext);
     if (!ctx || ctx->is_directory)
@@ -982,6 +977,8 @@ NTSTATUS NTAPI Ext4FileSystem::OnWrite(FSP_FILE_SYSTEM* FileSystem,
     PULONG PBytesTransferred, FSP_FSCTL_FILE_INFO* FileInfo)
 {
     auto* self = GetSelf(FileSystem);
+    if (self->read_only_)
+        return STATUS_MEDIA_WRITE_PROTECTED;
     std::lock_guard<std::mutex> lock(Ext4FileSystem::global_ext4_mutex());
     auto* ctx = static_cast<Ext4FileContext*>(FileContext);
     if (!ctx || ctx->is_directory)
@@ -1157,7 +1154,7 @@ NTSTATUS NTAPI Ext4FileSystem::OnSetBasicInfo(FSP_FILE_SYSTEM* FileSystem,
     dbg("SetBasicInfo: '%s'", path.c_str());
 
     if (self->read_only_)
-        return self->FillFileInfo(path.c_str(), FileInfo);
+        return STATUS_MEDIA_WRITE_PROTECTED;
 
     // Windows-to-POSIX epoch difference
     const uint64_t EPOCH_DIFF = 116444736000000000ULL;
@@ -1194,6 +1191,8 @@ NTSTATUS NTAPI Ext4FileSystem::OnSetFileSize(FSP_FILE_SYSTEM* FileSystem,
 {
 
     auto* self = GetSelf(FileSystem);
+    if (self->read_only_)
+        return STATUS_MEDIA_WRITE_PROTECTED;
     std::lock_guard<std::mutex> lock(Ext4FileSystem::global_ext4_mutex());
 
     auto* ctx = static_cast<Ext4FileContext*>(FileContext);
@@ -1238,6 +1237,8 @@ NTSTATUS NTAPI Ext4FileSystem::OnCanDelete(FSP_FILE_SYSTEM* FileSystem,
 {
     // Check if a file/directory can be deleted (directories must be empty).
     auto* self = GetSelf(FileSystem);
+    if (self->read_only_)
+        return STATUS_MEDIA_WRITE_PROTECTED;
     std::lock_guard<std::mutex> lock(Ext4FileSystem::global_ext4_mutex());
     auto* ctx = static_cast<Ext4FileContext*>(FileContext);
     if (!ctx) return STATUS_INVALID_HANDLE;
@@ -1285,6 +1286,8 @@ NTSTATUS NTAPI Ext4FileSystem::OnRename(FSP_FILE_SYSTEM* FileSystem,
     // lwext4 cannot rename a file while it has an open handle, so we must
     // close the handle first, perform the rename, then reopen with the new path.
     auto* self = GetSelf(FileSystem);
+    if (self->read_only_)
+        return STATUS_MEDIA_WRITE_PROTECTED;
     std::lock_guard<std::mutex> lock(Ext4FileSystem::global_ext4_mutex());
     auto* ctx = static_cast<Ext4FileContext*>(FileContext);
 
@@ -1355,6 +1358,8 @@ VOID NTAPI Ext4FileSystem::OnCleanup(FSP_FILE_SYSTEM* FileSystem,
         return;
 
     auto* self = GetSelf(FileSystem);
+    if (self->read_only_)
+        return;
     std::lock_guard<std::mutex> lock(Ext4FileSystem::global_ext4_mutex());
     auto* ctx = static_cast<Ext4FileContext*>(FileContext);
     std::string path = self->ToExt4Path(ctx->path.c_str());

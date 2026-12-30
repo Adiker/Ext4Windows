@@ -302,7 +302,7 @@ std::string MountManager::MountImage(const std::wstring& image_path,
     }
 
     // Create block device from image file
-    struct ext4_blockdev* bdev = create_file_blockdev(utf8_path.c_str());
+    struct ext4_blockdev* bdev = create_file_blockdev(utf8_path.c_str(), !read_write);
     if (!bdev) {
         return "ERROR Failed to create block device for: " + utf8_path;
     }
@@ -391,6 +391,9 @@ std::string MountManager::MountPartition(const std::wstring& device_path,
     NTSTATUS status = fs->Mount(bdev, mount_point, !read_write, instance_id);
     if (!NT_SUCCESS(status)) {
         destroy_partition_blockdev(bdev);
+        if (status == EXT4W_STATUS_4KN_READ_ONLY)
+            return "ERROR 4Kn partitions require read-only mode. Select "
+                   "Read-only or use scan --ro.";
         if (status == EXT4W_STATUS_ORPHAN_RECOVERY_REQUIRED)
             return "ERROR Linux orphan recovery is required. Boot Linux, "
                    "mount this filesystem, shut Linux down cleanly, then "
