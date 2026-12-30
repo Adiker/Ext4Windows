@@ -50,6 +50,7 @@ target_compile_definitions(test_format_size PRIVATE UNICODE _UNICODE NOMINMAX)
 
 add_executable(test_blockdev
     test_blockdev.cpp
+    partition_io.cpp
     ${CMAKE_SOURCE_DIR}/src/blockdev_file.cpp
     ${CMAKE_SOURCE_DIR}/src/blockdev_partition.cpp
 )

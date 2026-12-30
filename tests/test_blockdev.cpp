@@ -32,6 +32,7 @@ extern "C" {
 
 #include <cstdio>
 #include <ctime>
+#include <fstream>
 #include <string>
 
 // ============================================================
@@ -203,6 +204,28 @@ TEST_CASE("create_partition_blockdev: read-only vs read-write", "[blockdev][part
 // ============================================================
 //  Full ext4 Mount / Read / Unmount Cycle
 // ============================================================
+
+TEST_CASE("read-only image mount rejects writes and preserves every byte", "[blockdev][file]")
+{
+    const char* path = test_image_path();
+    auto snapshot = [path]() {
+        std::ifstream in(path, std::ios::binary);
+        std::string bytes(8 * 1024 * 1024, '\0');
+        REQUIRE(in.read(bytes.data(), bytes.size()).good());
+        REQUIRE(in.peek() == EOF);
+        return bytes;
+    };
+    const auto before = snapshot();
+    auto* b = create_file_blockdev(path, true);
+    REQUIRE(ext4_device_register(b, "ro_image") == EOK);
+    REQUIRE(ext4_mount("ro_image", "/ro_img/", true) == EOK);
+    uint8_t bytes[512]{};
+    CHECK(b->bdif->bwrite(b, bytes, 2, 1) == EROFS);
+    CHECK(ext4_umount("/ro_img/") == EOK);
+    CHECK(ext4_device_unregister("ro_image") == EOK);
+    destroy_file_blockdev(b);
+    CHECK(snapshot() == before);
+}
 
 TEST_CASE("ext4 mount and unmount cycle", "[blockdev][ext4][integration]")
 {

@@ -16,6 +16,8 @@
 
 #include "partition_scanner.hpp"
 #include "debug_log.hpp"
+#include "blockdev_partition.hpp"
+#include <cstddef>
 
 #include <cstdio>
 #include <cstring>
@@ -68,47 +70,22 @@ static bool guid_equal(const GUID& a, const GUID& b)
 
 // Try to read the ext4 superblock from a partition and check the magic number.
 // The superblock is at byte offset 1024 from the start of the partition.
-static bool check_ext4_superblock(const wchar_t* device_path)
+static bool check_ext4_superblock(const wchar_t* device_path, uint64_t length)
 {
-    HANDLE h = CreateFileW(device_path, GENERIC_READ,
-        FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
-    if (h == INVALID_HANDLE_VALUE) {
-        dbg("  check_ext4_superblock: cannot open '%ls' (err=%lu)",
-            device_path, GetLastError());
-        return false;
+    // Use the same geometry checks, aligned reads and exact transfer policy
+    // as mount. The partition handle already includes the GPT/MBR offset.
+    auto* bdev = create_partition_blockdev(device_path, true);
+    uint8_t sb[1024]{};
+    bool ok = false;
+    if (ext4_block_init(bdev) == 0) {
+        ok = bdev->part_size == length &&
+             ext4_block_readbytes(bdev, 1024, sb, sizeof(sb)) == 0;
+        ext4_block_fini(bdev);
     }
-
-    // The ext4 superblock starts at byte 1024. We need to read at least
-    // up to offset 0x38+2 = 58 bytes into the superblock, so 1024+58 = 1082.
-    // But disk reads must be sector-aligned (512 bytes), so read 2 sectors
-    // (1024 bytes) starting from offset 0, then read 1 more sector from
-    // offset 1024. Actually, just read 4096 bytes from offset 0 to keep
-    // it simple — superblock is at bytes 1024..2047 within that.
-    uint8_t buf[4096] = {};
-    DWORD bytes_read = 0;
-
-    // Seek and read — for raw disk handles, offset must be sector-aligned
-    LARGE_INTEGER offset;
-    offset.QuadPart = 0;
-    SetFilePointerEx(h, offset, nullptr, FILE_BEGIN);
-
-    BOOL ok = ReadFile(h, buf, sizeof(buf), &bytes_read, nullptr);
-    CloseHandle(h);
-
-    if (!ok || bytes_read < 2048) {
-        dbg("  check_ext4_superblock: read failed for '%ls'", device_path);
-        return false;
-    }
-
-    // Superblock starts at byte 1024. Magic is at offset 0x38 within the
-    // superblock, so absolute offset 1024 + 0x38 = 1080.
+    destroy_partition_blockdev(bdev);
     uint16_t magic = 0;
-    memcpy(&magic, &buf[1024 + 0x38], 2);
-
-    dbg("  check_ext4_superblock: magic=0x%04X (expected 0x%04X)",
-        magic, EXT4_SUPER_MAGIC);
-
-    return magic == EXT4_SUPER_MAGIC;
+    memcpy(&magic, &sb[0x38], sizeof(magic));
+    return ok && magic == EXT4_SUPER_MAGIC;
 }
 
 std::vector<PartitionInfo> scan_ext4_partitions()
@@ -130,20 +107,23 @@ std::vector<PartitionInfo> scan_ext4_partitions()
 
         // Get partition layout. We allocate a generous buffer because
         // DRIVE_LAYOUT_INFORMATION_EX is variable-size.
-        uint8_t layout_buf[16384] = {};
+        alignas(DRIVE_LAYOUT_INFORMATION_EX) uint8_t layout_buf[16384] = {};
         DWORD returned = 0;
 
         BOOL ok = DeviceIoControl(h, IOCTL_DISK_GET_DRIVE_LAYOUT_EX,
             nullptr, 0, layout_buf, sizeof(layout_buf), &returned, nullptr);
         CloseHandle(h);
 
-        if (!ok) {
+        constexpr auto header = offsetof(DRIVE_LAYOUT_INFORMATION_EX, PartitionEntry);
+        if (!ok || returned < header || returned > sizeof(layout_buf)) {
             dbg("  Could not get partition layout for disk %d (err=%lu)",
                 disk, GetLastError());
             continue;
         }
 
         auto* layout = reinterpret_cast<DRIVE_LAYOUT_INFORMATION_EX*>(layout_buf);
+        if (layout->PartitionCount > (returned - header) / sizeof(PARTITION_INFORMATION_EX))
+            continue;
         dbg("  Partition style=%d, count=%lu",
             (int)layout->PartitionStyle, layout->PartitionCount);
 
@@ -151,7 +131,8 @@ std::vector<PartitionInfo> scan_ext4_partitions()
             auto& p = layout->PartitionEntry[i];
 
             // Skip empty/unused entries
-            if (p.PartitionLength.QuadPart == 0)
+            if (p.PartitionLength.QuadPart <= 0 || p.StartingOffset.QuadPart < 0 ||
+                p.StartingOffset.QuadPart > INT64_MAX - p.PartitionLength.QuadPart)
                 continue;
 
             bool is_linux = false;
@@ -182,7 +163,7 @@ std::vector<PartitionInfo> scan_ext4_partitions()
             // Windows uses 1-based partition numbers.
             int part_num = p.PartitionNumber;
             if (part_num <= 0)
-                part_num = static_cast<int>(i + 1);
+                continue;
 
             wchar_t part_path[128];
             swprintf(part_path, 128,
@@ -190,7 +171,7 @@ std::vector<PartitionInfo> scan_ext4_partitions()
                 disk, part_num);
 
             // Verify it's actually ext4 by checking the superblock magic
-            if (!check_ext4_superblock(part_path)) {
+            if (!check_ext4_superblock(part_path, p.PartitionLength.QuadPart)) {
                 dbg("  Partition %d: no ext4 superblock, skipping", part_num);
                 continue;
             }

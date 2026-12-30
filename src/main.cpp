@@ -370,6 +370,8 @@ static int mount_and_wait(struct ext4_blockdev* bdev,
             printf("  %s\n", tr(
                 "Try a different letter (like Z: or Y:).",
                 "Tente outra letra (como Z: ou Y:)."));
+        } else if (status == EXT4W_STATUS_4KN_READ_ONLY) {
+            printf("  Error: 4Kn partitions require read-only mode. Retry without --rw.\n");
         } else if (status == EXT4W_STATUS_ORPHAN_RECOVERY_REQUIRED) {
             printf("  Error: Linux orphan recovery is required before a "
                    "read-write mount.\n");
@@ -473,7 +475,7 @@ static int run(const wchar_t* image_path, const wchar_t* mount_point,
     printf("  %s", tr("Mounting...", "Montando..."));
     fflush(stdout);
 
-    struct ext4_blockdev* bdev = create_file_blockdev(image_path_utf8);
+    struct ext4_blockdev* bdev = create_file_blockdev(image_path_utf8, read_only);
     if (!bdev) {
         printf("\n\n  %s\n", tr(
             "Error: could not open the image file.",
@@ -712,12 +714,7 @@ static HANDLE open_device_elevated(const wchar_t* device_path, bool read_only)
 static int do_open_device(const wchar_t* device_path, DWORD parent_pid,
                           const wchar_t* output_path, bool read_only)
 {
-    DWORD access = read_only ? GENERIC_READ : (GENERIC_READ | GENERIC_WRITE);
-
-    HANDLE h = CreateFileW(device_path, access,
-        FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
-        OPEN_EXISTING, FILE_FLAG_NO_BUFFERING, nullptr);
-
+    HANDLE h = open_partition_handle(device_path, read_only);
     if (h == INVALID_HANDLE_VALUE)
         return 1;
 

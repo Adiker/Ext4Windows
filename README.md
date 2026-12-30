@@ -179,11 +179,11 @@ How does Ext4Windows stack up against the alternatives?
 ### Mount an ext4 image
 
 ```bash
-# Mount read-only (default) — auto-selects drive letter
-ext4windows mount path\to\image.img
+# Mount read-only and auto-select a drive letter
+ext4windows mount path\to\image.img --ro
 
 # Mount on a specific drive letter
-ext4windows mount path\to\image.img X:
+ext4windows mount path\to\image.img X: --ro
 
 # Mount with write support
 ext4windows mount path\to\image.img --rw
@@ -202,11 +202,24 @@ ext4windows status
 ext4windows unmount Z:
 
 # Scan for ext4 partitions on physical disks (requires admin)
-ext4windows scan
+ext4windows scan --ro
 
 # Shut down the background server
 ext4windows quit
 ```
+
+### Raw partitions and 4Kn
+
+For a disk with **4096-byte logical sectors**, choose **Read-only** in Scan or
+run `ext4windows scan Z: --ro` and select the intended partition. The background
+`scan` command otherwise defaults to read-write. A 4Kn write request fails
+before the filesystem probe can change metadata. There is no journal replay
+on read-only mounts. Use cleanly unmounted filesystems.
+
+512n and 512e retain their existing read-write option. The raw backend requires
+a verified partition length and consistent logical and physical sector sizes.
+Devices that cannot report them may be absent from scan results.
+See [disposable VHDX verification](docs/4kn-verification.md).
 
 ### Legacy mode
 
@@ -622,7 +635,7 @@ ctest --output-on-failure
 
 ### Is this safe? Can it corrupt my Linux partition?
 
-Ext4Windows runs entirely in **userspace** (thanks to WinFsp), so it cannot cause a Blue Screen of Death (BSOD). The codebase is audited with AddressSanitizer, MSVC static analysis, and CRT leak detection — see [Security & Memory Safety](#security--memory-safety). For safety, the default mount mode is **read-only**. Write mode (`--rw`) includes ext4 journaling support for crash recovery. Always keep backups.
+Ext4Windows runs entirely in **userspace** (thanks to WinFsp), so it cannot cause a Blue Screen of Death (BSOD). The codebase is audited with AddressSanitizer, MSVC static analysis, and CRT leak detection — see [Security & Memory Safety](#security--memory-safety). Choose **Read-only** explicitly. The background `mount` and `scan` commands default to read-write. Write mode (`--rw`) includes ext4 journaling support for crash recovery. Always keep backups.
 
 ### Do I need admin privileges?
 
@@ -638,7 +651,7 @@ Yes! ext4 is backwards-compatible with ext2 and ext3. lwext4 can read all three 
 
 ### Does it work with dual-boot Linux partitions?
 
-Yes, that's the primary use case. Use `ext4windows scan` to find and mount your Linux partition. **Important:** do not mount your Linux root partition with `--rw` while Linux might be using it (e.g., if you're running WSL). This can cause data corruption.
+Yes, that's the primary use case. Use `ext4windows scan --ro` to find and mount your Linux partition. **Important:** do not mount your Linux root partition with `--rw` while Linux might be using it (e.g., if you're running WSL). This can cause data corruption.
 
 ### Why not just use WSL `wsl --mount`?
 
@@ -646,7 +659,7 @@ WSL mounts partitions inside a Hyper-V virtual machine. The files are accessible
 
 ### Can I use this with USB drives formatted as ext4?
 
-Yes! Use `ext4windows scan` to detect the ext4 partition on the USB drive, then mount it.
+Yes! Use `ext4windows scan --ro` to detect the ext4 partition on the USB drive, then mount it.
 
 ### The tray icon disappeared. What happened?
 
@@ -698,7 +711,7 @@ The server handles one command at a time. If another client is currently communi
 This usually means the ext4 image is corrupted or uses unsupported features. Try:
 1. Check the image with `fsck.ext4` in Linux/WSL
 2. Enable debug logging (`--debug`) to see the specific error
-3. Try mounting read-only first (remove `--rw`)
+3. Try mounting read-only first (use `--ro` for `mount` or `scan`, omit `--rw` in legacy mode)
 
 ### Drive disappeared from Explorer
 

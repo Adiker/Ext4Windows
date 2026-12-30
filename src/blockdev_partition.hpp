@@ -36,3 +36,7 @@ struct ext4_blockdev* create_partition_blockdev_from_handle(void* handle,
                                                             bool read_only);
 
 void destroy_partition_blockdev(struct ext4_blockdev* bdev);
+
+// Used by both the elevated handle broker and direct mounts. A 4Kn RW
+// request receives only a read handle and will be rejected by the backend.
+void* open_partition_handle(const wchar_t* path, bool read_only);
